@@ -1,0 +1,25 @@
+# ShotFinder's own database. Everything here is named "shotfinder" and listens only on
+# this laptop at port 5434, so it cannot collide with other projects.
+name: shotfinder
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: shotfinder_db
+    environment:
+      POSTGRES_USER: shotfinder
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_DB: shotfinder
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - shotfinder_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shotfinder -d shotfinder"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  shotfinder_pgdata:
+    name: shotfinder_pgdata

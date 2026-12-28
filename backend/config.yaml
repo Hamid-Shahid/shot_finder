@@ -1,0 +1,35 @@
+# Pick the AI models here. Provider names are listed in app/models/registry.py.
+
+# Hindi here also means Urdu. Hindi with some English words in it counts as Hindi.
+hindi_speech:
+  provider: indic_conformer
+  model: OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-hi-onnx
+
+english_speech:
+  provider: parakeet
+  model: istupakov/parakeet-tdt-0.6b-v2-onnx
+
+# Makes a first guess for each short piece of speech: Hindi or English. Also works with the bigger
+# Systran/faster-whisper-base, -small and -medium, which were not needed so far.
+language_detector:
+  provider: whisper_language
+  model: Systran/faster-whisper-tiny
+
+image_search:
+  provider: siglip2
+  model: onnx-community/siglip2-base-patch16-256-ONNX
+
+text_search:
+  provider: bge_m3
+  model: Xenova/bge-m3
+
+indexing:
+  frame_every_seconds: 5
+  same_frame_difference: 4      # 0-255; a frame that differs less than this is skipped
+
+search:
+  results: 20
+  # Weaker matches than these are hidden, so a search can say "nothing found".
+  said_minimum: 0.45
+  # On a test film, things that were shown scored 0.09 to 0.15 and most others below 0.08.
+  shown_minimum: 0.08
