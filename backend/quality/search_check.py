@@ -29,7 +29,7 @@ def main() -> None:
     passed = 0
     for test in tests:
         answers = [x for x in lines if re.search(test["find"], x.text, re.IGNORECASE)]
-        results = [r for r in search(user, said=test["said"], limit=TOP)]
+        results = search(user, said=test["said"], limit=TOP)["results"]
         place = next(
             (
                 n

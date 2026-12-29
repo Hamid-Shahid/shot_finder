@@ -21,7 +21,11 @@ class Frame:
 
 
 def _run(args: list[str]) -> str:
-    result = subprocess.run(args, check=False, capture_output=True, text=True)
+    # FFmpeg listens for key presses. Started from a terminal in the background, that makes
+    # Linux pause it together with the whole API or worker, so it gets no keyboard.
+    result = subprocess.run(
+        args, check=False, stdin=subprocess.DEVNULL, capture_output=True, text=True
+    )
     if result.returncode != 0:
         raise RuntimeError(f"{args[0]} failed: {result.stderr.strip()[-500:]}")
     return result.stdout

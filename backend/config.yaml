@@ -23,13 +23,26 @@ text_search:
   provider: bge_m3
   model: Xenova/bge-m3
 
+# Reads the search and the words of the best shots together, to rate how well they match.
+match_check:
+  provider: bge_reranker
+  model: onnx-community/bge-reranker-v2-m3-ONNX
+
 indexing:
   frame_every_seconds: 5
   same_frame_difference: 4      # 0-255; a frame that differs less than this is skipped
 
+# Turns the scores of the models into the percentage on each shot. The numbers belong to the models
+# above. After changing text_search or match_check, run quality/match_check.py to get new ones.
 search:
-  results: 20
-  # Weaker matches than these are hidden, so a search can say "nothing found".
-  said_minimum: 0.45
-  # On a test film, things that were shown scored 0.09 to 0.15 and most others below 0.08.
-  shown_minimum: 0.08
+  said_match:
+    start: -1.42
+    checked: 0.49      # what match_check thinks
+    meaning: 5.98      # what text_search thinks
+    words: 2.48        # the searched words are said here
+    missing: -2.20     # the searched words are said, but in another shot
+    short: -4.60       # hardly any words, such as "Yeah."
+  # Checked by eye on 14 picture searches: 0.08 becomes 45%, 0.10 becomes 81%.
+  shown_match:
+    start: -6.75
+    picture: 82

@@ -41,6 +41,15 @@ class TextEmbedder(Protocol):
     def embed_query(self, query: str) -> np.ndarray: ...
 
 
+class MatchChecker(Protocol):
+    """Reads the search and the words of a shot together. Slower than comparing vectors, but much
+    better at telling a real match from a lookalike, so it only gets the best shots."""
+
+    def check(self, query: str, texts: list[str]) -> list[float]:
+        """Higher is better. Any scale: `said_match` in config.yaml turns it into a percentage."""
+        ...
+
+
 class ImageEmbedder(Protocol):
     """Used for what is shown. Pictures and words land in the same number space."""
 

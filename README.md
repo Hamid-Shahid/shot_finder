@@ -13,7 +13,7 @@ Then open http://localhost:3100, add a folder, and search. Ctrl+C stops it.
 
 First time on a new computer: install Docker, uv, Node 20+ and FFmpeg, copy `.env.example` to
 `.env` and set a password, then run `cd backend && uv sync` and `cd frontend && npm install`.
-AI models download by themselves the first time they are needed (about 2.1 GB).
+AI models download by themselves the first time they are needed (about 2.6 GB).
 
 ## Parts
 
@@ -26,10 +26,23 @@ AI models download by themselves the first time they are needed (about 2.1 GB).
 
 Your videos are only read. Thumbnails, preview clips and AI models are kept in `data/`.
 
+## Search results
+
+Every shot has a match in percent. Shots below the "Minimum match" on the page are hidden behind a
+"weaker matches" button. In our tests about 9 of 10 spoken shots rated 80% or more were right, and
+about half of those rated 40-60%. The percentage for pictures is a rougher guess.
+
+You can also say who: "Max Amini talking about hypnosis" looks for hypnosis in the speech, and
+lifts the videos that have the name in the file name or say it often. Other videos match less, but
+are never removed. The name says which video is meant, not whose voice is heard.
+
+The rules are in `backend/app/query.py` (names) and `backend/app/search.py` (match).
+
 ## Change an AI model
 
 Edit `backend/config.yaml`, restart, and press "Check for new videos". Only the affected steps
-run again.
+run again. After changing `text_search` or `match_check`, also run `quality/match_check.py` and
+copy its numbers to `config.yaml`, or the percentages will be off.
 
 To add a new provider, write one file in `backend/app/models/` that follows `base.py`, then add
 one line to `registry.py`. New video sources work the same way in `backend/app/sources/`, and the
@@ -59,10 +72,11 @@ cd backend && uv run pytest          # uses a separate test database and fake mo
 cd frontend && npm run lint && npx tsc --noEmit
 ```
 
-Two scripts measure quality against subtitles. Their first lines explain how to use them.
+Three scripts measure quality. Their first lines explain how to use them.
 
 ```bash
 cd backend
 uv run python -m quality.speech_check   # how many words the speech models hear
 uv run python -m quality.search_check   # how often a search finds the right moment
+uv run python -m quality.match_check    # how fair the match percentages are (about 2 minutes)
 ```

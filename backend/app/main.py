@@ -24,6 +24,7 @@ def _warm_up() -> None:
     """Load the search models now, so the first search is not slow."""
     registry.text_embedder().embed_query("warm up")
     registry.image_embedder().embed_query("warm up")
+    registry.match_checker().check("warm up", ["warm up"])
 
 
 @asynccontextmanager
@@ -126,12 +127,12 @@ def index_again(video_id: int, user_id: int = Depends(current_user)) -> dict:
 def run_search(
     said: str = Query("", max_length=300),
     shown: str = Query("", max_length=300),
-    limit: int = Query(20, ge=1, le=100),
+    limit: int = Query(search.RATED, ge=1, le=100),
     user_id: int = Depends(current_user),
 ) -> dict:
     if not said.strip() and not shown.strip():
         raise HTTPException(400, "Type something to search for")
-    return {"results": search.search(user_id, said, shown, limit)}
+    return search.search(user_id, said, shown, limit)
 
 
 @app.get("/api/frames/{frame_id}")

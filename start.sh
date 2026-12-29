@@ -5,6 +5,9 @@ set -euo pipefail
 # Gives each program below its own process group, so stopping one also stops its children.
 set -m
 cd "$(dirname "$0")"
+# The programs below run in the background. If one tried to read the keyboard, Linux would
+# pause it, so none of them gets one. Ctrl+C still works.
+exec </dev/null
 
 for port in 8100 3100; do
   if ss -ltnH "( sport = :$port )" | grep -q .; then

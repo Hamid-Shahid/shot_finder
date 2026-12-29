@@ -1,3 +1,4 @@
+import os
 import shutil
 
 import pytest
@@ -27,6 +28,10 @@ def rows(sql, *args):
 def user() -> int:
     with connect() as conn:
         return default_user_id(conn)
+
+
+def find(**query) -> list[dict]:
+    return search.search(user(), **query)["results"]
 
 
 def index(folder) -> int:
@@ -72,16 +77,16 @@ def test_index_then_search_each_way(library):
     frames = rows("SELECT * FROM frames ORDER BY start_s")
     assert [round(f["start_s"]) for f in frames] == [0, 10]
 
-    said = search.search(user(), said="bitcoin")
+    said = find(said="bitcoin")
     assert said[0]["start"] == 0
     assert said[0]["said"] == "talking about bitcoin nothing here"  # with the words after it
-    shown = search.search(user(), shown="blue")
+    shown = find(shown="blue")
     assert shown[0]["start"] == pytest.approx(10, abs=0.2)
     assert shown[0]["said"] == "nothing here hunza mountain"
 
     # The words are at 14s, while blue is on screen.
-    assert search.search(user(), said="mountain", shown="blue")[0]["said"] == "hunza mountain"
-    assert search.search(user(), said="Hunza")[0]["start"] == 14
+    assert find(said="mountain", shown="blue")[0]["said"] == "hunza mountain"
+    assert find(said="Hunza")[0]["start"] == 14
 
 
 def test_hindi_lines_are_searchable_in_both_scripts(library):
@@ -95,21 +100,51 @@ def test_hindi_lines_are_searchable_in_both_scripts(library):
 
 
 def test_both_needs_the_same_time():
-    said = [search.Hit(1, 0, 3, 0.9, said="x")]
+    said = [search.Hit(1, 0, 3, 0.9)]
     assert search.join_both(said, [search.Hit(1, 60, 65, 0.5, frame_id=1)]) == []
     assert search.join_both(said, [search.Hit(2, 0, 5, 0.5, frame_id=2)]) == []
     assert len(search.join_both(said, [search.Hit(1, 5, 9, 0.5, frame_id=3)])) == 1
 
 
-def test_no_match_returns_nothing(library):
+def test_right_shots_rate_high_and_wrong_ones_low(library):
     index(library)
-    assert search.search(user(), said="police") == []
+    for query, right in (({"said": "bitcoin"}, 0), ({"shown": "blue"}, 10)):
+        best, *others = find(**query)
+        assert best["start"] == pytest.approx(right, abs=0.2)
+        assert best["match"] >= 80
+        assert all(o["match"] <= 20 for o in others)
+    # Nobody talks about police, and it is not in the picture. Weak shots are still listed.
+    assert all(r["match"] <= 20 for r in find(said="police") + find(shown="police"))
+
+
+def test_both_rates_as_the_weaker_of_the_two(library):
+    index(library)
+    (right,) = find(said="mountain", shown="blue")[:1]
+    assert right["match"] == min(right["said_match"], right["shown_match"]) >= 80
+    (wrong,) = find(said="bitcoin", shown="mountain")[:1]
+    assert wrong["said_match"] >= 80
+    assert wrong["match"] == wrong["shown_match"] <= 20
+
+
+def test_only_punctuation_finds_nothing(library):
+    index(library)
+    assert find(said="...?") == find(said="?", shown="!") == []
+    assert find(said="?", shown="blue") == find(shown="blue")
+
+
+def test_limit_returns_the_best(library):
+    index(library)
+    everything = find(said="bitcoin")
+    assert [r["match"] for r in everything] == sorted(
+        (r["match"] for r in everything), reverse=True
+    )
+    assert find(said="bitcoin", limit=1) == everything[:1]
 
 
 def test_other_users_see_nothing(library):
     index(library)
-    assert search.search(user() + 1, said="bitcoin") == []
-    assert search.search(user() + 1, shown="blue") == []
+    assert search.search(user() + 1, said="bitcoin")["results"] == []
+    assert search.search(user() + 1, shown="blue")["results"] == []
 
 
 def test_index_again_repeats_no_work(library):
@@ -159,3 +194,18 @@ def test_originals_are_not_changed(library):
     index(library)
     assert {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in library.iterdir()} == before
     assert list(get_settings().thumbs_dir.rglob("*.jpg"))
+
+
+def test_ffmpeg_gets_no_keyboard():
+    """FFmpeg reading the terminal used to freeze the whole API while making a clip."""
+    keyboard, typed = os.pipe()
+    os.write(typed, b"typed")
+    os.close(typed)
+    real = os.dup(0)
+    os.dup2(keyboard, 0)
+    try:
+        assert media._run(["cat"]) == ""
+    finally:
+        os.dup2(real, 0)
+        os.close(real)
+        os.close(keyboard)

@@ -10,7 +10,7 @@ import sys
 from functools import lru_cache
 
 from ..config import get_config
-from .base import ImageEmbedder, LanguageDetector, TextEmbedder, Transcriber
+from .base import ImageEmbedder, LanguageDetector, MatchChecker, TextEmbedder, Transcriber
 
 
 def _indic_conformer(cfg):
@@ -44,10 +44,17 @@ def _bge_m3(cfg):
     return BgeM3TextEmbedder(cfg.model)
 
 
+def _bge_reranker(cfg):
+    from .bge_reranker import BgeMatchChecker
+
+    return BgeMatchChecker(cfg.model)
+
+
 SPEECH = {"indic_conformer": _indic_conformer, "parakeet": _parakeet}
 LANGUAGE = {"whisper_language": _whisper_language}
 IMAGE_SEARCH = {"siglip2": _siglip2}
 TEXT_SEARCH = {"bge_m3": _bge_m3}
+MATCH_CHECK = {"bge_reranker": _bge_reranker}
 
 
 def _build(providers: dict, cfg):
@@ -81,10 +88,15 @@ def text_embedder() -> TextEmbedder:
     return _build(TEXT_SEARCH, get_config().text_search)
 
 
+@lru_cache(maxsize=1)
+def match_checker() -> MatchChecker:
+    return _build(MATCH_CHECK, get_config().match_check)
+
+
 def release_models() -> None:
     """Free memory between indexing stages, so only the models of one stage are loaded."""
     speech = (hindi_speech, english_speech, language_detector)
-    for loader in (*speech, image_embedder, text_embedder):
+    for loader in (*speech, image_embedder, text_embedder, match_checker):
         loader.cache_clear()
     gc.collect()
     if sys.platform == "linux":

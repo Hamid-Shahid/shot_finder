@@ -21,10 +21,23 @@ class IndexingConfig(BaseModel):
     same_frame_difference: float = 4
 
 
+class SaidMatch(BaseModel):
+    start: float
+    checked: float
+    meaning: float
+    words: float
+    missing: float
+    short: float
+
+
+class ShownMatch(BaseModel):
+    start: float
+    picture: float
+
+
 class SearchConfig(BaseModel):
-    results: int = 20
-    said_minimum: float = 0.45
-    shown_minimum: float = 0.05
+    said_match: SaidMatch
+    shown_match: ShownMatch
 
 
 class AppConfig(BaseModel):
@@ -33,8 +46,9 @@ class AppConfig(BaseModel):
     language_detector: ModelConfig
     image_search: ModelConfig
     text_search: ModelConfig
+    match_check: ModelConfig
+    search: SearchConfig
     indexing: IndexingConfig = IndexingConfig()
-    search: SearchConfig = SearchConfig()
 
 
 class Settings(BaseSettings):

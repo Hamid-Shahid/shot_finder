@@ -28,7 +28,8 @@ def test_add_folder_index_search_play_remove(client, library):
     data = client.get("/api/library").json()
     assert [v["status"] for v in data["videos"]] == ["done"]
 
-    (hit,) = client.get("/api/search", params={"said": "bitcoin"}).json()["results"]
+    hit = client.get("/api/search", params={"said": "bitcoin"}).json()["results"][0]
+    assert hit["match"] >= 80
     assert client.get(f"/api/frames/{hit['frame_id']}").headers["content-type"] == "image/jpeg"
 
     url = f"/api/videos/{hit['video_id']}/clip?start=5"

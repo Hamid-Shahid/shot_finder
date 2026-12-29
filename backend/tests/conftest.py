@@ -22,6 +22,8 @@ def _test_database_url() -> str:
 
 # Set before the app is imported, so nothing can reach the real database.
 os.environ["DATABASE_URL"] = _test_database_url()
+# A test must never download a model.
+os.environ["HF_HUB_OFFLINE"] = "1"
 config.get_settings.cache_clear()
 
 from app import indexer, setup_db
@@ -74,6 +76,14 @@ class FakeImages:
         return fake_vector(query)
 
 
+class FakeChecker:
+    """Very sure when a searched word is in the text, very sure of the opposite when not."""
+
+    def check(self, query, texts):
+        words = query.lower().split()
+        return [8.0 if any(w in t.lower() for w in words) else -8.0 for t in texts]
+
+
 @pytest.fixture(autouse=True)
 def clean(tmp_path, monkeypatch):
     setup_db.main()
@@ -84,6 +94,7 @@ def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(indexer.speech, "listen", FakeSpeech.listen)
     monkeypatch.setattr(registry, "text_embedder", lambda: FakeText())
     monkeypatch.setattr(registry, "image_embedder", lambda: FakeImages())
+    monkeypatch.setattr(registry, "match_checker", lambda: FakeChecker())
     monkeypatch.setattr(registry, "release_models", lambda: None)
     FakeSpeech.calls = 0
 
