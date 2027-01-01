@@ -21,6 +21,7 @@ def fetch(repo: str, filename: str) -> str:
 def session(repo: str, filename: str) -> ort.InferenceSession:
     options = ort.SessionOptions()
     options.intra_op_num_threads = CPU_THREADS
+    options.log_severity_level = 3  # Only errors. Some models give thousands of warnings.
     # Without this, memory grows to fit the largest batch and is never given back.
     options.enable_cpu_mem_arena = False
     return ort.InferenceSession(fetch(repo, filename), options, providers=["CPUExecutionProvider"])

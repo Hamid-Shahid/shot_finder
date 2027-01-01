@@ -2,7 +2,8 @@
 
 Usage: python -m quality.search_check VIDEO_ID SUBTITLES.srt SEARCHES.yaml
 
-A search passes when one of its first 5 results is within 5 seconds of a right answer.
+A search passes when one of its first 5 results is within 5 seconds of a right answer. Google is not
+asked to read these searches: the free plan would stop after 15 of them, and this checks the rest.
 """
 
 import re
@@ -12,6 +13,7 @@ from pathlib import Path
 import yaml
 
 from app.db import close, connect, default_user_id
+from app.models import registry
 from app.search import search
 
 from .subtitles import read
@@ -21,6 +23,7 @@ NEAR_S = 5
 
 
 def main() -> None:
+    registry.search_reader = lambda: None
     video_id, subtitles, searches = sys.argv[1:]
     lines = read(Path(subtitles))
     tests = yaml.safe_load(Path(searches).read_text())

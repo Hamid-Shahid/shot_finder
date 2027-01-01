@@ -79,3 +79,57 @@ CREATE TABLE IF NOT EXISTS frame_vectors (
     embedding vector NOT NULL,
     PRIMARY KEY (frame_id, model)
 );
+
+-- Faces. This is private data about real people, so it all goes when a person is forgotten or
+-- the video is removed.
+CREATE TABLE IF NOT EXISTS people (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id    bigint NOT NULL REFERENCES users ON DELETE CASCADE,
+    name       text,                         -- given by the user; empty for "Person 12"
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS people_user ON people (user_id);
+
+-- The user did not want to name this person, in the videos known at that time. In a new video the
+-- same person can matter more, so then the app asks again.
+CREATE TABLE IF NOT EXISTS people_skipped (
+    person_id bigint NOT NULL REFERENCES people ON DELETE CASCADE,
+    video_id  bigint NOT NULL REFERENCES videos ON DELETE CASCADE,
+    PRIMARY KEY (person_id, video_id)
+);
+
+-- The user said that this person is not the other one, who has a name.
+CREATE TABLE IF NOT EXISTS people_different (
+    person_id bigint NOT NULL REFERENCES people ON DELETE CASCADE,
+    other_id  bigint NOT NULL REFERENCES people ON DELETE CASCADE,
+    PRIMARY KEY (person_id, other_id)
+);
+
+CREATE TABLE IF NOT EXISTS faces (
+    id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    video_id  bigint NOT NULL REFERENCES videos ON DELETE CASCADE,
+    person_id bigint REFERENCES people ON DELETE SET NULL, -- empty when too unclear or seen too little
+    group_no  integer,                       -- clear faces of one person in one video share a number
+    time_s    double precision NOT NULL,
+    box       real[] NOT NULL,               -- left, top, width, height, as parts of the picture
+    clear     real NOT NULL,                 -- how sharp the face is
+    alike     real,                          -- how much it is like the person, 1 is the same
+    file      text NOT NULL,                 -- picture of the person; the face alone is next to it
+    model     text NOT NULL,
+    embedding vector NOT NULL
+);
+CREATE INDEX IF NOT EXISTS faces_video ON faces (video_id, time_s);
+CREATE INDEX IF NOT EXISTS faces_person ON faces (person_id);
+
+-- What each person looks like in each picture: clothes, glasses, what they hold.
+CREATE TABLE IF NOT EXISTS face_looks (
+    face_id   bigint NOT NULL REFERENCES faces ON DELETE CASCADE,
+    model     text NOT NULL,
+    embedding vector NOT NULL,
+    PRIMARY KEY (face_id, model)
+);
+
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS face_model text;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS look_model text;
+-- The version of the file before this one. It is kept until its names are used for the new faces.
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS replaces bigint REFERENCES videos ON DELETE SET NULL;

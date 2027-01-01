@@ -5,7 +5,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from .base import SourceFile
+from .base import FileGone, SourceFile
 
 VIDEO_EXTENSIONS = {
     ".mp4",
@@ -52,12 +52,18 @@ class LocalFolder:
                 fingerprint=fingerprint(path),
             )
 
+    def fingerprint(self, key: str) -> str:
+        with self.open_local(key) as path:
+            return fingerprint(path)
+
     @contextmanager
     def open_local(self, key: str) -> Iterator[Path]:
         path = (self.root / key).resolve()
         # Never serve anything outside the folder the user chose.
         if not path.is_relative_to(self.root):
             raise PermissionError("Path is outside the chosen folder")
+        if not self.root.is_dir():
+            raise FileNotFoundError(f"Folder not found: {self.root}")
         if not path.is_file():
-            raise FileNotFoundError(f"Video not found: {path.name}")
+            raise FileGone(f"Video not found: {path.name}")
         yield path

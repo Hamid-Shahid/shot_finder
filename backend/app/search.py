@@ -1,13 +1,14 @@
 """Finds moments by what is said, what is shown, or both, and rates how well each one matches."""
 
 import math
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from .config import get_config
 from .db import connect
 from .models import registry
-from .query import Query, has_words, topic_words, understand
+from .query import UNRELATED, Query, ask_reader, read_search, topic_words
 
 CANDIDATES = 500
 # Rating a shot takes time, so only this many of the best ones are rated.
@@ -22,6 +23,16 @@ NEARBY_WORDS_S = 2.0
 ENOUGH_WORDS = 6
 # Roman text scores slightly high against everything, so it is lowered to compare fairly.
 ROMAN_PENALTY = 0.03
+# Faces are looked for every few seconds, so somebody seen this close in time is still there.
+SEEN_NEARBY_S = 6.0
+# What a spoken match keeps when the person is in the video, but not on screen at that moment.
+OFF_SCREEN = 0.8
+# What a picture keeps when clothes are looked for on somebody who is not recognised in it. Those are
+# mostly the clothes of others.
+NOT_ON_THEM = 0.35
+# When somebody is out of sight for longer than this, a new shot starts.
+OUT_OF_SIGHT_S = 12.0
+LONGEST_SHOT_S = 60.0
 # A word match this good counts as the same word spelled differently.
 WORD_MATCH = 0.55
 
@@ -36,6 +47,11 @@ class Hit:
     meaning: float = 0
     words: float = 0
     picture: float = 0
+    on_screen: bool = False
+    seen_at: float | None = None
+    """When the person in the search is seen, to show a picture with them."""
+    wording: str = ""
+    """Which wording of the topic fits best: the English or the Hindi one."""
     frame_id: int | None = None
     said_match: float | None = None
     shown_match: float | None = None
@@ -46,17 +62,114 @@ class Hit:
         return min(m for m in (self.said_match, self.shown_match) if m is not None)
 
 
-def best(hits: list[Hit], factor: Callable[[int], float], count: int) -> list[Hit]:
+class OnScreen:
+    """When the people named in a search are on screen, from their faces."""
+
+    def __init__(self, conn, query: Query):
+        self.people = query.people
+        self._seen: list[dict[int, tuple[list[float], list[float]]]] = []
+        weights = get_config().search.person_match
+        for same_name in self.people:
+            videos: dict[int, tuple[list[float], list[float]]] = {}
+            for row in conn.execute(
+                "SELECT f.video_id, f.time_s, max(f.alike) AS alike FROM faces f"
+                " WHERE f.person_id = ANY(%s) AND NOT EXISTS"  # Not the old version of a file.
+                " (SELECT 1 FROM videos new WHERE new.replaces = f.video_id)"
+                " GROUP BY 1, 2 ORDER BY 1, 2",
+                (list(same_name),),
+            ):
+                times, sure = videos.setdefault(row["video_id"], ([], []))
+                times.append(row["time_s"])
+                sure.append(_percent(weights.start + weights.alike * row["alike"]))
+            self._seen.append(videos)
+
+    def sure(self, video_id: int, start: float, end: float) -> float:
+        """How sure it is that all of them are seen in this time, from 0 to 1. 0 is not seen."""
+        return min((_most(seen.get(video_id), start, end) for seen in self._seen), default=0.0)
+
+    def closest(self, video_id: int, start: float, end: float) -> float | None:
+        """When they are seen, closest to this time. When not all are seen at once, any of them."""
+        times = {
+            time
+            for seen in self._seen
+            for time in seen.get(video_id, ([], []))[0]
+            if start - SEEN_NEARBY_S <= time <= end + SEEN_NEARBY_S
+        }
+        together = {t for t in times if self.sure(video_id, t, t)}
+        return min(together or times, key=lambda t: abs(t - (start + end) / 2), default=None)
+
+    def in_video(self, video_id: int) -> bool:
+        return all(video_id in seen for seen in self._seen)
+
+    def shots(self) -> list[Hit]:
+        """Every time they come on screen. A long one is cut, so there is something to choose."""
+        hits = []
+        for video_id, (times, sure) in (self._seen[0] if self._seen else {}).items():
+            shot: Hit | None = None
+            for time, first in zip(times, sure):
+                rating = min(first, self.sure(video_id, time, time))
+                if not rating:
+                    continue
+                if (
+                    shot is None
+                    or time - shot.end > OUT_OF_SIGHT_S
+                    or time - shot.start > LONGEST_SHOT_S
+                ):
+                    shot = Hit(video_id, time, time, 0, on_screen=True)
+                    hits.append(shot)
+                shot.end = time
+                shot.score = shot.shown_match = max(shot.score, rating)
+        return hits
+
+
+def _most(seen: tuple[list[float], list[float]] | None, start: float, end: float) -> float:
+    if seen is None:
+        return 0.0
+    times, sure = seen
+    # Times are saved exactly, but a little room keeps rounding out of it.
+    return max(sure[bisect_left(times, start - 0.01) : bisect_left(times, end + 0.01)], default=0.0)
+
+
+def best(hits: list[Hit], factor: Callable[[Hit], float], count: int) -> list[Hit]:
     """The hits worth a closer look. Half are the best in any video, so that a name in the search
     never hides a perfect shot elsewhere. The rest prefer the videos that belong to the name."""
     picked = sorted(hits, key=lambda h: -h.score)[: count // 2]
     seen = {id(h) for h in picked}
     others = [h for h in hits if id(h) not in seen]
-    others.sort(key=lambda h: -h.score * factor(h.video_id))
+    others.sort(key=lambda h: -h.score * factor(h))
     return picked + others[: count - len(picked)]
 
 
-def find_said(conn, user_id: int, query: Query) -> list[Hit]:
+def said_factor(query: Query, on_screen: OnScreen) -> Callable[[Hit], float]:
+    """How much a spoken match keeps, given who the search is about."""
+
+    def factor(hit: Hit) -> float:
+        by_video = query.factor(hit.video_id) if query.videos or not query.people else UNRELATED
+        if not query.people or hit.on_screen:
+            return max(by_video, float(hit.on_screen))
+        return min(OFF_SCREEN, max(by_video, OFF_SCREEN * on_screen.in_video(hit.video_id)))
+
+    return factor
+
+
+def find_said(conn, user_id: int, query: Query, on_screen: OnScreen) -> list[Hit]:
+    """Looks for every wording of the topic, because the videos can be in another language than
+    the search. Each line of speech keeps the wording that fits it best."""
+    found: dict[tuple[int, float], Hit] = {}
+    for wording in [query.topic, *query.also]:
+        for hit in _find_wording(conn, user_id, wording):
+            line = (hit.video_id, hit.start)
+            if line not in found or hit.score > found[line].score:
+                found[line] = hit
+    hits = list(found.values())
+    for h in hits:
+        h.on_screen = bool(
+            on_screen.sure(h.video_id, h.start - SEEN_NEARBY_S, h.end + SEEN_NEARBY_S)
+        )
+    return best(hits, said_factor(query, on_screen), CANDIDATES)
+
+
+def _find_wording(conn, user_id: int, wording: str) -> list[Hit]:
     """By meaning, plus a word match that catches names and Roman spellings."""
     embedder = registry.text_embedder()
     rows = conn.execute(
@@ -79,15 +192,15 @@ def find_said(conn, user_id: int, query: Query) -> list[Hit]:
          WHERE d.user_id = %(user)s
         """,
         {
-            "vector": embedder.embed_query(query.topic),
-            "words": topic_words(query.topic),
+            "vector": embedder.embed_query(wording),
+            "words": topic_words(wording),
             "word_match": WORD_MATCH,
             "roman_penalty": ROMAN_PENALTY,
             "model": embedder.name,
             "user": user_id,
         },
     ).fetchall()
-    hits = [
+    return [
         Hit(
             r["video_id"],
             r["start_s"],
@@ -95,13 +208,28 @@ def find_said(conn, user_id: int, query: Query) -> list[Hit]:
             r["meaning"] + 0.3 * r["words"],
             meaning=r["meaning"],
             words=r["words"],
+            wording=wording,
         )
         for r in rows
     ]
-    return best(hits, query.factor, CANDIDATES)
 
 
 def find_shown(conn, user_id: int, query: Query) -> list[Hit]:
+    """Pictures that fit, already rated. This is quick, so all of them get a rating."""
+    if query.people:
+        return _find_people(conn, user_id, query)
+    hits = _find_pictures(conn, user_id, query)
+    for hit in hits:
+        hit.shown_match = _rate_picture(hit.picture) * query.factor(hit.video_id)
+    return best(hits, lambda h: query.factor(h.video_id), CANDIDATES)
+
+
+def _rate_picture(picture: float) -> float:
+    weights = get_config().search.shown_match
+    return _percent(weights.start + weights.picture * picture)
+
+
+def _find_pictures(conn, user_id: int, query: Query) -> list[Hit]:
     embedder = registry.image_embedder()
     rows = conn.execute(
         """
@@ -110,6 +238,7 @@ def find_shown(conn, user_id: int, query: Query) -> list[Hit]:
           JOIN frames f ON f.id = v.frame_id
           JOIN videos d ON d.id = f.video_id
          WHERE v.model = %(model)s AND d.user_id = %(user)s
+         ORDER BY f.video_id, f.start_s
         """,
         {
             "vector": embedder.embed_query(query.topic),
@@ -117,7 +246,7 @@ def find_shown(conn, user_id: int, query: Query) -> list[Hit]:
             "user": user_id,
         },
     ).fetchall()
-    hits = [
+    return [
         Hit(
             r["video_id"],
             r["start_s"],
@@ -128,7 +257,50 @@ def find_shown(conn, user_id: int, query: Query) -> list[Hit]:
         )
         for r in rows
     ]
-    return best(hits, query.factor, CANDIDATES)
+
+
+def _find_people(conn, user_id: int, query: Query) -> list[Hit]:
+    """Shots of the people named in the search. What they wear is looked for only on them, so that
+    somebody else's white shirt does not count."""
+    on_screen = OnScreen(conn, query)
+    if not query.topic:
+        return on_screen.shots()
+    looks = _looks(conn, query)
+    pictures = _find_pictures(conn, user_id, query)
+    for i, hit in enumerate(pictures):
+        after = pictures[i + 1] if i + 1 < len(pictures) else None
+        # A picture lasts until the next one, also when the ones between looked the same.
+        end = after.start - 0.02 if after and after.video_id == hit.video_id else math.inf
+        sure = on_screen.sure(hit.video_id, hit.start, end)
+        look = _most(looks.get(hit.video_id), hit.start, end)
+        rating = _rate_picture(hit.picture)
+        if sure and look:
+            rating = look if query.about_looks else max(look, rating)
+        hit.on_screen = bool(sure)
+        unseen = NOT_ON_THEM if query.about_looks else UNRELATED
+        hit.score = hit.shown_match = rating * (sure or unseen)
+    return sorted(pictures, key=lambda h: -h.score)[:CANDIDATES]
+
+
+def _looks(conn, query: Query) -> dict[int, tuple[list[float], list[float]]]:
+    """For each video: when the people were seen, and how well they fit the search then."""
+    embedder = registry.image_embedder()
+    weights = get_config().search.look_match
+    looks: dict[int, tuple[list[float], list[float]]] = {}
+    for row in conn.execute(
+        "SELECT f.video_id, f.time_s, max(1 - (l.embedding <=> %s)) AS look"
+        "  FROM faces f JOIN face_looks l ON l.face_id = f.id"
+        " WHERE f.person_id = ANY(%s) AND l.model = %s GROUP BY 1, 2 ORDER BY 1, 2",
+        (
+            embedder.embed_query(query.topic),
+            [p for same_name in query.people for p in same_name],
+            embedder.name,
+        ),
+    ):
+        times, ratings = looks.setdefault(row["video_id"], ([], []))
+        times.append(row["time_s"])
+        ratings.append(_percent(weights.start + weights.picture * row["look"]))
+    return looks
 
 
 def _scaled(hits: list[Hit]) -> list[float]:
@@ -161,8 +333,11 @@ def join_both(said: list[Hit], shown: list[Hit]) -> list[Hit]:
                     score + picture_score,
                     meaning=hit.meaning,
                     words=hit.words,
+                    wording=hit.wording,
                     picture=picture.picture,
+                    on_screen=hit.on_screen or picture.on_screen,
                     frame_id=picture.frame_id,
+                    shown_match=picture.shown_match,
                 )
             )
     return sorted(both, key=lambda h: -h.score)
@@ -188,11 +363,12 @@ def _percent(x: float) -> float:
     return 1 / (1 + math.exp(-max(-30.0, min(30.0, x))))
 
 
-def said_signals(conn, topic: str, moments: list[Hit], hits: list[Hit]) -> list[dict[str, float]]:
+def said_signals(conn, moments: list[Hit], hits: list[Hit]) -> list[dict[str, float]]:
     """What the models think of each moment. `said_match` in config.yaml weighs these.
     `hits` are all the hits of this search, to know if its words are said anywhere."""
     texts = [_words(conn, m)["text"] for m in moments]
-    checked = registry.match_checker().check(topic, texts)
+    checker = registry.match_checker()
+    checked = [checker.check(m.wording, [text])[0] for m, text in zip(moments, texts)]
     most_words = max((h.words for h in hits), default=0)
     return [
         {
@@ -206,46 +382,70 @@ def said_signals(conn, topic: str, moments: list[Hit], hits: list[Hit]) -> list[
     ]
 
 
-def rate_said(conn, query: Query, moments: list[Hit], hits: list[Hit]) -> None:
+def rate_said(
+    conn, query: Query, factor: Callable[[Hit], float], moments: list[Hit], hits: list[Hit]
+) -> None:
     """Fills in how well the words of each moment match, from 0 to 1."""
     weights = get_config().search.said_match
-    for m, signals in zip(moments, said_signals(conn, query.topic, moments, hits)):
+    for m, signals in zip(moments, said_signals(conn, moments, hits)):
         x = weights.start + sum(getattr(weights, k) * v for k, v in signals.items())
-        m.said_match = _percent(x) * query.factor(m.video_id)
-
-
-def rate_shown(query: Query, moments: list[Hit]) -> None:
-    """The same for the picture. This one is quick, so any number of moments is fine."""
-    weights = get_config().search.shown_match
-    for m in moments:
-        m.shown_match = _percent(weights.start + weights.picture * m.picture)
-        m.shown_match *= query.factor(m.video_id)
+        m.said_match = _percent(x) * factor(m)
 
 
 def search(user_id: int, said: str = "", shown: str = "", limit: int = RATED) -> dict:
     """The best moments, best first. Weak ones are included: the page decides what to hide."""
+    reading, note = ask_reader(said, shown)
     with connect() as conn:
-        said_query = understand(conn, user_id, said) if has_words(said) else None
-        shown_query = understand(conn, user_id, shown, spoken=False) if has_words(shown) else None
+        said_query, shown_query = read_search(conn, user_id, said, shown, reading)
         queries = [q for q in (said_query, shown_query) if q]
-        said_hits = find_said(conn, user_id, said_query) if said_query else []
         shown_hits = find_shown(conn, user_id, shown_query) if shown_query else []
-        both = len(queries) == 2
-        moments = group_moments(
-            join_both(said_hits, shown_hits) if both else said_hits + shown_hits
-        )
         if said_query:
-            moments = best(
-                moments, lambda video: min(q.factor(video) for q in queries), max(limit, RATED)
-            )
-            rate_said(conn, said_query, moments, said_hits)
-        if shown_query:
-            rate_shown(shown_query, moments)
-        moments.sort(key=lambda m: -m.match)
+            on_screen = OnScreen(conn, said_query)
+            factor = said_factor(said_query, on_screen)
+            said_hits = find_said(conn, user_id, said_query, on_screen)
+            moments = group_moments(join_both(said_hits, shown_hits) if shown_query else said_hits)
+            if shown_query:
+                shown_factor = said_factor(shown_query, on_screen)
+                moments = best(
+                    moments, lambda m: min(factor(m), shown_factor(m)), max(limit, RATED)
+                )
+            else:
+                moments = best(moments, factor, max(limit, RATED))
+            for m in moments:
+                if m.on_screen:
+                    m.seen_at = on_screen.closest(m.video_id, m.start, m.end)
+            rate_said(conn, said_query, factor, moments, said_hits)
+            moments.sort(key=lambda m: -m.match)
+        elif shown_query and shown_query.people and not shown_query.topic:
+            # Only a name: these are whole shots already, and joining them would lose some.
+            moments = _from_each_video(shown_hits)
+            if not moments and len(shown_query.people) > 1:
+                never = f"{shown_query.who} are never recognised in the same picture."
+                shown_query.note = " ".join(filter(None, [shown_query.note, never]))
+        else:
+            moments = sorted(group_moments(shown_hits), key=lambda m: -m.match)
         return {
             "results": [_describe(conn, m, queries) for m in moments[:limit]],
-            "note": " ".join(q.note for q in queries if q.note) or None,
+            "note": " ".join(dict.fromkeys(filter(None, [*(q.note for q in queries), note])))
+            or None,
         }
+
+
+def _from_each_video(moments: list[Hit]) -> list[Hit]:
+    """The best shot of every video, then the second best of every video, and so on. For "all shots
+    of Abdullah", which are all about as good, so one video would fill the page."""
+    count: dict[int, int] = {}
+    turns = []
+    for m in sorted(moments, key=lambda m: -m.match):
+        count[m.video_id] = count.get(m.video_id, 0) + 1
+        turns.append((count[m.video_id], len(turns), m))
+    return [m for *_, m in sorted(turns, key=lambda t: t[:2])]
+
+
+def _why(query: Query, moment: Hit) -> str | None:
+    if not query.people:
+        return query.why(moment.video_id)
+    return f"{query.who}: {'on screen' if moment.on_screen else 'not seen here'}"
 
 
 def _words(conn, moment: Hit) -> dict:
@@ -269,9 +469,10 @@ def _describe(conn, moment: Hit, queries: list[Query]) -> dict:
     ).fetchone()
     frame_id = moment.frame_id
     if frame_id is None:
+        at = moment.seen_at or (moment.end if moment.meaning else moment.start)
         frame = conn.execute(
             "SELECT id FROM frames WHERE video_id = %s AND start_s <= %s ORDER BY start_s DESC LIMIT 1",
-            (moment.video_id, moment.end),
+            (moment.video_id, at),
         ).fetchone()
         frame_id = frame["id"] if frame else None
 
@@ -287,8 +488,7 @@ def _describe(conn, moment: Hit, queries: list[Query]) -> dict:
         "match": percent(moment.match),
         "said_match": percent(moment.said_match),
         "shown_match": percent(moment.shown_match),
-        "why": " · ".join(dict.fromkeys(w for q in queries if (w := q.why(moment.video_id))))
-        or None,
+        "why": " · ".join(dict.fromkeys(w for q in queries if (w := _why(q, moment)))) or None,
         "said": _words(conn, moment)["roman"],
         "frame_id": frame_id,
     }

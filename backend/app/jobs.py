@@ -21,7 +21,8 @@ queue = App(connector=PsycopgConnector(conninfo=get_settings().database_url))
 def _scan_source(source_id: int) -> None:
     from . import indexer
 
-    for video_id in indexer.scan_source(source_id):
+    # Other folders come before the videos, so that a moved video is found with its names.
+    for video_id in indexer.scan_source(source_id, look_in=add_scan):
         add_index(video_id)
 
 
@@ -34,7 +35,11 @@ def _index_video(context, video_id: int) -> None:
     from . import indexer
 
     last_try = context.job.attempts >= 2
-    indexer.index_video(video_id, last_try=last_try)
+    try:
+        indexer.index_video(video_id, last_try=last_try)
+    except indexer.FileChanged as changed:
+        log.info("The file of video %s has changed, scanning its folder again", video_id)
+        add_scan(changed.source_id, wait_s=30)  # It may still be being copied.
 
 
 @queue.periodic(cron="*/2 * * * *")
@@ -54,16 +59,19 @@ def _sender() -> App:
     return app
 
 
-def _add(task_name: str, lock: str, **kwargs) -> None:
+def _add(task_name: str, lock: str, wait_s: int = 0, **kwargs) -> None:
     try:
         # The lock stops the same work from being on the list twice.
-        _sender().configure_task(task_name, queueing_lock=lock).defer(**kwargs)
+        when = {"schedule_in": {"seconds": wait_s}} if wait_s else {}
+        _sender().configure_task(task_name, queueing_lock=lock, **when).defer(**kwargs)
     except AlreadyEnqueued:
         log.info("%s is already on the list", lock)
 
 
-def add_scan(source_id: int) -> None:
-    _add("scan_source", f"scan-{source_id}", source_id=source_id)
+def add_scan(source_id: int, wait_s: int = 0) -> None:
+    # A scan that waits must not stop the user from starting one now.
+    lock = f"scan-{source_id}-later" if wait_s else f"scan-{source_id}"
+    _add("scan_source", lock, wait_s, source_id=source_id)
 
 
 def add_index(video_id: int) -> None:

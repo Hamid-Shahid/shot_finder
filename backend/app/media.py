@@ -87,16 +87,12 @@ def _look(image: Image.Image) -> np.ndarray:
     return np.asarray(image.convert("L").resize((32, 18)), dtype=np.float32)
 
 
-def sample_frames(
-    video: Path, every: float, same_difference: float, duration: float
-) -> Iterator[Frame]:
-    """One frame about every `every` seconds, leaving out frames that look the same.
+def keyframes(video: Path, every: float) -> Iterator[tuple[float, av.VideoFrame]]:
+    """One picture about every `every` seconds, with its time.
 
     Only keyframes are decoded, which is many times faster than decoding everything.
     Cameras and encoders write one at least every few seconds.
     """
-    kept: Frame | None = None
-    kept_look = None
     last_time = None
     with av.open(str(video)) as container:
         stream = container.streams.video[0]
@@ -110,15 +106,34 @@ def sample_frames(
             if last_time is not None and time - last_time < every:
                 continue
             last_time = time
-            height = max(2, round(raw.height * THUMB_WIDTH / raw.width))
-            image = raw.to_image(width=THUMB_WIDTH, height=height)
-            look = _look(image)
-            if kept is not None:
-                kept.end = time
-                if float(np.abs(look - kept_look).mean()) < same_difference:
-                    continue
-                yield kept
-            kept, kept_look = Frame(time, time, image), look
+            yield time, raw
+
+
+def upright(raw: av.VideoFrame, widest: int) -> Image.Image:
+    """The picture as a player shows it. Phones save a tall video lying down, with a note to turn
+    it. Faces lying down would not be found."""
+    turned = raw.rotation % 180 == 90
+    width, height = (raw.height, raw.width) if turned else (raw.width, raw.height)
+    size = (min(width, widest), max(2, round(height * min(width, widest) / width)))
+    image = raw.to_image(width=size[turned], height=size[not turned])
+    return image.rotate(raw.rotation, expand=True) if raw.rotation else image
+
+
+def sample_frames(
+    video: Path, every: float, same_difference: float, duration: float
+) -> Iterator[Frame]:
+    """Small pictures of the video, leaving out those that look the same as the one before."""
+    kept: Frame | None = None
+    kept_look = None
+    for time, raw in keyframes(video, every):
+        image = upright(raw, THUMB_WIDTH)
+        look = _look(image)
+        if kept is not None:
+            kept.end = time
+            if float(np.abs(look - kept_look).mean()) < same_difference:
+                continue
+            yield kept
+        kept, kept_look = Frame(time, time, image), look
     if kept is not None:
         kept.end = max(kept.end, duration)
         yield kept

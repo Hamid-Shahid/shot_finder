@@ -1,5 +1,13 @@
 # Pick the AI models here. Provider names are listed in app/models/registry.py.
 
+# Understands what a search asks for, in any spelling. This is the only model that does not run on this
+# computer: the words typed in the search boxes go to Google, and nothing else. It needs
+# GEMINI_API_KEY in .env. Without a key, without internet, or when these lines are removed, simple
+# rules read the search instead.
+search_reader:
+  provider: gemini
+  model: gemini-3.1-flash-lite
+
 # Hindi here also means Urdu. Hindi with some English words in it counts as Hindi.
 hindi_speech:
   provider: indic_conformer
@@ -28,6 +36,29 @@ match_check:
   provider: bge_reranker
   model: onnx-community/bge-reranker-v2-m3-ONNX
 
+# Finds the faces in a picture.
+face_finder:
+  provider: yunet
+  model: opencv/face_detection_yunet
+
+# Tells whether two faces are the same person.
+face_recognition:
+  provider: auraface
+  model: fal/AuraFace-v1
+
+# These numbers belong to the two face models above. Mixing two people is worse than splitting one,
+# because the user can join two groups by giving both the same name. So the limits are strict.
+faces:
+  smallest: 40        # pixels; smaller faces are left out
+  sure: 0.8           # how sure the face finder must be
+  clear: 0.13         # blurry faces look alike, so only sharper ones than this make a person
+  same_face: 0.32     # faces of one video are put together when they are this alike on average
+  same_person: 0.55   # two groups are the same person when their averages are this alike
+  left_over: 0.45     # a blurry or single face joins a person when it is this like the average,
+                      # and in a video where that person is not seen clearly, `same_person`
+  maybe_same: 0.44    # the page asks "Is this also Abdullah?" from here. Checked by eye: about 2 of
+                      # 3 are the same person, and below this hardly any
+
 indexing:
   frame_every_seconds: 5
   same_frame_difference: 4      # 0-255; a frame that differs less than this is skipped
@@ -46,3 +77,11 @@ search:
   shown_match:
     start: -6.75
     picture: 82
+  # The same for only the part of the picture with one person, which scores a little higher.
+  look_match:
+    start: -7.4
+    picture: 82
+  # How sure it is that a face is that person: 0.45 becomes 76%, 0.60 becomes 93%.
+  person_match:
+    start: -3.0
+    alike: 9.2

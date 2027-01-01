@@ -1,4 +1,6 @@
-"""Tests use their own database (shotfinder_test), a temporary data folder and fake models."""
+"""Tests use their own database (shotfinder_test), a temporary data folder and fake models.
+
+To run two parts at the same time, give one of them TEST_DATABASE=shotfinder_test_2."""
 
 import os
 import subprocess
@@ -10,26 +12,33 @@ import pytest
 
 from app import config
 
+TEST_DATABASE = os.environ.get("TEST_DATABASE", "shotfinder_test")
+assert TEST_DATABASE.startswith("shotfinder_test")
+
 
 def _test_database_url() -> str:
     url = config.Settings().database_url
     admin = psycopg.connect(url, autocommit=True)
-    if not admin.execute("SELECT 1 FROM pg_database WHERE datname = 'shotfinder_test'").fetchone():
-        admin.execute("CREATE DATABASE shotfinder_test")
+    if not admin.execute(
+        "SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DATABASE,)
+    ).fetchone():
+        admin.execute(f"CREATE DATABASE {TEST_DATABASE}")
     admin.close()
-    return url.rsplit("/", 1)[0] + "/shotfinder_test"
+    return url.rsplit("/", 1)[0] + "/" + TEST_DATABASE
 
 
 # Set before the app is imported, so nothing can reach the real database.
 os.environ["DATABASE_URL"] = _test_database_url()
 # A test must never download a model.
 os.environ["HF_HUB_OFFLINE"] = "1"
+# And never ask Google.
+os.environ["GEMINI_API_KEY"] = ""
 config.get_settings.cache_clear()
 
-from app import indexer, setup_db
+from app import faces, indexer, setup_db
 from app.db import connect
 from app.models import registry
-from app.models.base import SpeechSegment
+from app.models.base import Face, SpeechSegment
 
 WORDS = ["bitcoin", "mountain", "police", "red", "blue"]
 
@@ -76,6 +85,25 @@ class FakeImages:
         return fake_vector(query)
 
 
+class FakeFaceFinder:
+    """One face in every picture."""
+
+    def find(self, image):
+        points = np.array([[120, 60], [140, 60], [130, 72], [122, 84], [138, 84]], dtype=float)
+        return [Face((105.0, 40.0, 50.0, 60.0), points, 0.9)]
+
+
+class FakeRecognizer:
+    """Somebody else in the red pictures than in the blue ones."""
+
+    def embed_faces(self, images):
+        out = []
+        for image in images:
+            r, _, b = np.asarray(image.convert("RGB"), dtype=float).mean(axis=(0, 1))
+            out.append([1.0, 0.0] if r > b else [0.0, 1.0])
+        return np.array(out, dtype=np.float32)
+
+
 class FakeChecker:
     """Very sure when a searched word is in the text, very sure of the opposite when not."""
 
@@ -88,13 +116,19 @@ class FakeChecker:
 def clean(tmp_path, monkeypatch):
     setup_db.main()
     with connect() as conn:
-        assert conn.execute("SELECT current_database() AS d").fetchone()["d"] == "shotfinder_test"
-        conn.execute("TRUNCATE sources, videos, procrastinate_jobs RESTART IDENTITY CASCADE")
+        assert conn.execute("SELECT current_database() AS d").fetchone()["d"] == TEST_DATABASE
+        conn.execute(
+            "TRUNCATE sources, videos, people, procrastinate_jobs RESTART IDENTITY CASCADE"
+        )
     monkeypatch.setattr(config.get_settings(), "data_dir", tmp_path / "data")
     monkeypatch.setattr(indexer.speech, "listen", FakeSpeech.listen)
+    monkeypatch.setattr(registry, "search_reader", lambda: None)
     monkeypatch.setattr(registry, "text_embedder", lambda: FakeText())
     monkeypatch.setattr(registry, "image_embedder", lambda: FakeImages())
     monkeypatch.setattr(registry, "match_checker", lambda: FakeChecker())
+    monkeypatch.setattr(registry, "face_finder", lambda: FakeFaceFinder())
+    monkeypatch.setattr(registry, "face_recognizer", lambda: FakeRecognizer())
+    monkeypatch.setattr(faces, "sharpness", lambda face: 0.3)
     monkeypatch.setattr(registry, "release_models", lambda: None)
     FakeSpeech.calls = 0
 

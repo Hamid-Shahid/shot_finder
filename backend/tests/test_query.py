@@ -147,16 +147,19 @@ def test_empty_library():
 
 def test_a_name_lowers_other_videos_but_never_removes_them():
     query_ = query.Query("ghosts", {1: query.Related(1, "a"), 2: query.Related(0, "b")})
-    shots = [search.Hit(1, 0, 5, 0, picture=0.12), search.Hit(2, 0, 5, 0, picture=0.12)]
-    search.rate_shown(query_, shots)
-    assert shots[0].match > 0.9
-    assert shots[1].match == pytest.approx(shots[0].match * query.UNRELATED)
+    with connect() as conn:
+        factor = search.said_factor(query_, search.OnScreen(conn, query_))
+    assert factor(search.Hit(1, 0, 5, 0)) == 1
+    assert factor(search.Hit(2, 0, 5, 0)) == query.UNRELATED
 
 
 def test_a_name_leaves_room_for_perfect_shots_in_other_videos():
     named = [search.Hit(1, i * 60, i * 60 + 5, 0.5) for i in range(100)]
     perfect = search.Hit(2, 0, 5, 0.9)
-    factor = {1: 1.0, 2: query.UNRELATED}.get
+
+    def factor(hit):
+        return 1.0 if hit.video_id == 1 else query.UNRELATED
+
     picked = search.best([*named, perfect], factor, 30)
     assert len(picked) == 30
     assert perfect in picked

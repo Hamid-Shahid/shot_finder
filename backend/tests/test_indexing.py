@@ -58,7 +58,7 @@ def test_scan_notices_copies_missing_and_replaced_files(library):
 
     (library / "copy.mp4").unlink()
     indexer.scan_source(source)
-    assert rows("SELECT status FROM videos WHERE filename = 'copy.mp4'")[0]["status"] == "missing"
+    assert [r["filename"] for r in rows("SELECT * FROM videos")] == ["VID_001.mp4"]
 
     before = rows("SELECT id FROM videos WHERE filename = 'VID_001.mp4'")[0]["id"]
     with (library / "VID_001.mp4").open("ab") as f:
@@ -158,7 +158,7 @@ def test_changed_search_model_does_not_need_the_video(library, monkeypatch):
     video_id = index(library)
     monkeypatch.setattr(get_config().text_search, "model", "new-model")
     monkeypatch.setattr(get_config().image_search, "model", "new-model")
-    monkeypatch.setattr(media, "sample_frames", lambda *a: pytest.fail("read the video again"))
+    monkeypatch.setattr(media, "keyframes", lambda *a: pytest.fail("read the video again"))
     indexer.index_video(video_id)
     assert FakeSpeech.calls == 1
     models = rows("SELECT DISTINCT model FROM speech_vectors UNION SELECT model FROM frame_vectors")

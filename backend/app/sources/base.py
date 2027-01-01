@@ -15,9 +15,18 @@ class SourceFile:
     fingerprint: str
 
 
+class FileGone(FileNotFoundError):
+    """The source is there, but this file is not in it any more."""
+
+
 class VideoSource(Protocol):
     def list_files(self) -> Iterator[SourceFile]: ...
 
+    def fingerprint(self, key: str) -> str:
+        """The same as in list_files, as the file is now."""
+        ...
+
     def open_local(self, key: str) -> AbstractContextManager[Path]:
-        """Give a readable path to the video. Drive will download to a temporary file here."""
+        """Give a readable path to the video, or raise FileGone. Drive will download to a temporary
+        file here."""
         ...

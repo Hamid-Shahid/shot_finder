@@ -11,10 +11,14 @@ MARKS.yaml has searches with their right answers:
 
 Copy the printed numbers to `said_match` in config.yaml. Use at least 40 searches, some of them
 about things that are not in any video.
+
+The searches are read by Gemini, just like those on the page, at the pace of its free plan: 40 searches
+take about 5 minutes. Without a key the simple rules read them.
 """
 
 import re
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -23,9 +27,13 @@ import yaml
 from app import search
 from app.config import get_config
 from app.db import close, connect, default_user_id
-from app.query import understand
+from app.models import registry
+from app.models.base import Reading
+from app.query import ask_reader, read_search
 
 NEAR_S = 3
+# The free plan of Gemini allows 15 searches a minute.
+PACE_S = 4.2
 SIGNALS = ["checked", "meaning", "words", "missing", "short"]
 # Keeps the numbers modest, so a few odd searches cannot push them far.
 CAUTION = 0.3
@@ -38,19 +46,34 @@ def _is_in(moment, marks: list) -> bool:
     )
 
 
-def collect(conn, user: int, test: dict) -> list[dict]:
-    query = understand(conn, user, test["said"])
-    hits = search.find_said(conn, user, query)
-    moments = search.best(search.group_moments(hits), query.factor, search.RATED)
+def read(said: str) -> Reading | None:
+    """Waits for Gemini, so that no search is left to the rules by accident."""
+    if not registry.search_reader():
+        return None
+    for _ in range(10):
+        time.sleep(PACE_S)
+        if reading := ask_reader(said, "")[0]:
+            return reading
+    print(f"Gemini did not read “{said}”, so the simple rules did.")
+    return None
+
+
+def collect(conn, user: int, test: dict, reading: Reading | None) -> list[dict]:
+    query, _ = read_search(conn, user, test["said"], "", reading)
+    if not query:
+        return []  # Only about pictures.
+    on_screen = search.OnScreen(conn, query)
+    factor = search.said_factor(query, on_screen)
+    hits = search.find_said(conn, user, query, on_screen)
+    moments = search.best(search.group_moments(hits), factor, search.RATED)
     shots = []
-    for moment, signals in zip(moments, search.said_signals(conn, query.topic, moments, hits)):
+    for moment, signals in zip(moments, search.said_signals(conn, moments, hits)):
         right = _is_in(moment, test["right"])
         words = search._words(conn, moment)["roman"] or ""
         hint = test.get("unsure_words")
         unsure = _is_in(moment, test["unsure"]) or (hint and re.search(hint, words, re.IGNORECASE))
         if right or not unsure:
-            factor = query.factor(moment.video_id)
-            shots.append({**signals, "right": right, "factor": factor, "text": words})
+            shots.append({**signals, "right": right, "factor": factor(moment), "text": words})
     return shots
 
 
@@ -100,9 +123,10 @@ def report(searches: list[list[dict]], matches: list[np.ndarray]) -> None:
 
 def main() -> None:
     tests = yaml.safe_load(Path(sys.argv[1]).read_text())
+    readings = [read(t["said"]) for t in tests]
     with connect() as conn:
         user = default_user_id(conn)
-        searches = [s for t in tests if (s := collect(conn, user, t))]
+        searches = [s for t, r in zip(tests, readings) if (s := collect(conn, user, t, r))]
     report(searches, rated(searches, SIGNALS))
     weights = fit([s for shots in searches for s in shots], SIGNALS)
     now = get_config().search.said_match
