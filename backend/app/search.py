@@ -1,16 +1,19 @@
 """Finds moments by what is said, what is shown, or both, and rates how well each one matches."""
 
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from . import media
 from .config import get_config
 from .db import connect
 from .models import registry
 from .query import UNRELATED, Query, ask_reader, read_search, topic_words
 
 CANDIDATES = 500
+# More, because every short shot has a picture of its own.
+PICTURE_CANDIDATES = 1000
 # Rating a shot takes time, so only this many of the best ones are rated.
 RATED = 30
 # Hits in the same video closer than this are shown as one moment.
@@ -221,7 +224,7 @@ def find_shown(conn, user_id: int, query: Query) -> list[Hit]:
     hits = _find_pictures(conn, user_id, query)
     for hit in hits:
         hit.shown_match = _rate_picture(hit.picture) * query.factor(hit.video_id)
-    return best(hits, lambda h: query.factor(h.video_id), CANDIDATES)
+    return best(hits, lambda h: query.factor(h.video_id), PICTURE_CANDIDATES)
 
 
 def _rate_picture(picture: float) -> float:
@@ -264,7 +267,7 @@ def _find_people(conn, user_id: int, query: Query) -> list[Hit]:
     somebody else's white shirt does not count."""
     on_screen = OnScreen(conn, query)
     if not query.topic:
-        return on_screen.shots()
+        return _from_the_cut(conn, on_screen.shots())
     looks = _looks(conn, query)
     pictures = _find_pictures(conn, user_id, query)
     for i, hit in enumerate(pictures):
@@ -279,7 +282,25 @@ def _find_people(conn, user_id: int, query: Query) -> list[Hit]:
         hit.on_screen = bool(sure)
         unseen = NOT_ON_THEM if query.about_looks else UNRELATED
         hit.score = hit.shown_match = rating * (sure or unseen)
-    return sorted(pictures, key=lambda h: -h.score)[:CANDIDATES]
+    return sorted(pictures, key=lambda h: -h.score)[:PICTURE_CANDIDATES]
+
+
+def _from_the_cut(conn, hits: list[Hit]) -> list[Hit]:
+    """The first picture of a shot is taken a moment after it starts, but it should play from the
+    start."""
+    cuts: dict[int, list[float]] = {}
+    for row in conn.execute(
+        "SELECT video_id, start_s FROM frames WHERE video_id = ANY(%s) ORDER BY 1, 2",
+        (list({h.video_id for h in hits}),),
+    ):
+        cuts.setdefault(row["video_id"], []).append(row["start_s"])
+    for hit in hits:
+        starts = cuts.get(hit.video_id, [])
+        before = bisect_right(starts, hit.start) - 1
+        # Longer ago, it is a shot that looks the same and was not saved again.
+        if before >= 0 and hit.start - starts[before] <= media.FIRST_PICTURE_S:
+            hit.start = starts[before]
+    return hits
 
 
 def _looks(conn, query: Query) -> dict[int, tuple[list[float], list[float]]]:

@@ -38,10 +38,11 @@ def _wanted() -> dict[str, str]:
     """What a finished video should have been made with, according to config.yaml."""
     cfg = get_config()
     return {
-        "frames_key": f"{cfg.indexing.frame_every_seconds}/{cfg.indexing.same_frame_difference}",
+        "frames_key": f"{cfg.indexing.frame_every_seconds}/{cfg.indexing.same_frame_difference}"
+        f" v{media.VERSION}",
         "image_model": f"{cfg.image_search.provider}:{cfg.image_search.model}",
         "face_model": f"{cfg.face_finder.provider}:{cfg.face_finder.model} {_recognizer()}"
-        f" {cfg.indexing.frame_every_seconds} v{faces.VERSION}",
+        f" {cfg.indexing.frame_every_seconds} v{faces.VERSION}.{media.VERSION}",
         "look_model": f"{cfg.image_search.provider}:{cfg.image_search.model}",
         "speech_model": " ".join(
             f"{m.provider}:{m.model}"
@@ -278,14 +279,17 @@ def _index(video: dict, path: Path, check_file: Callable[[], None]) -> None:
         _set(conn, video_id, duration_s=info["duration"])
 
     # Pictures first: they take minutes, while speech can take much longer.
+    cuts: list[media.Cut] = []
+    if any(video[key] != wanted[key] for key in ("frames_key", "face_model")):
+        cuts = _find_cuts(video_id, path, info["duration"])
     if video["frames_key"] != wanted["frames_key"]:
-        _save_frames(video_id, path, info["duration"], wanted["frames_key"], check_file)
+        _save_frames(video_id, path, info["duration"], cuts, wanted["frames_key"], check_file)
         video["image_model"] = None
     if video["image_model"] != wanted["image_model"]:
         _save_frame_vectors(video_id, wanted["image_model"])
         registry.release_models()
     if video["face_model"] != wanted["face_model"]:
-        _save_faces(video, path, info["duration"], wanted["face_model"], check_file)
+        _save_faces(video, path, info["duration"], cuts, wanted["face_model"], check_file)
         registry.release_models()
         video["look_model"] = None
     if video["look_model"] != wanted["look_model"]:
@@ -307,8 +311,23 @@ def _index(video: dict, path: Path, check_file: Callable[[], None]) -> None:
     log.info("Indexed %s", video["filename"])
 
 
+def _find_cuts(video_id: int, path: Path, duration: float) -> list[media.Cut]:
+    _progress(video_id, "Finding shots", 0)
+    cuts = []
+    for cut in media.find_cuts(path):
+        cuts.append(cut)
+        if len(cuts) % 20 == 0 and duration:
+            _progress(video_id, "Finding shots", cut.start / duration)
+    return cuts
+
+
 def _save_frames(
-    video_id: int, path: Path, duration: float, frames_key: str, check_file: Callable[[], None]
+    video_id: int,
+    path: Path,
+    duration: float,
+    cuts: list[media.Cut],
+    frames_key: str,
+    check_file: Callable[[], None],
 ) -> None:
     cfg = get_config().indexing
     _progress(video_id, "Reading pictures", 0)
@@ -316,7 +335,9 @@ def _save_frames(
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     rows = []
-    frames = media.sample_frames(path, cfg.frame_every_seconds, cfg.same_frame_difference, duration)
+    frames = media.sample_frames(
+        path, cfg.frame_every_seconds, cfg.same_frame_difference, duration, cuts
+    )
     for n, frame in enumerate(frames):
         name = f"{video_id}/{n:06d}.jpg"
         frame.image.save(get_settings().thumbs_dir / name, quality=80)
@@ -355,7 +376,12 @@ def _save_frame_vectors(video_id: int, model: str) -> None:
 
 
 def _save_faces(
-    video: dict, path: Path, duration: float, model: str, check_file: Callable[[], None]
+    video: dict,
+    path: Path,
+    duration: float,
+    cuts: list[media.Cut],
+    model: str,
+    check_file: Callable[[], None],
 ) -> None:
     _progress(video["id"], "Finding faces", 0)
     # A new folder each time: the old pictures are still shown until the new faces are saved.
@@ -365,7 +391,7 @@ def _save_faces(
     seen = []
     try:
         every = get_config().indexing.frame_every_seconds
-        for n, (time, found) in enumerate(faces.find_faces(path, every)):
+        for n, (time, found) in enumerate(faces.find_faces(path, every, cuts)):
             for face in found:
                 name = f"{folder}/{len(seen):06d}.jpg"
                 picture = get_settings().faces_dir / name

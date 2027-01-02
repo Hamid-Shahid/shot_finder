@@ -60,7 +60,7 @@ faces:
                       # 3 are the same person, and below this hardly any
 
 indexing:
-  frame_every_seconds: 5
+  frame_every_seconds: 5        # in long shots; every shot has at least one picture
   same_frame_difference: 4      # 0-255; a frame that differs less than this is skipped
 
 # Turns the scores of the models into the percentage on each shot. The numbers belong to the models
@@ -73,11 +73,12 @@ search:
     words: 2.48        # the searched words are said here
     missing: -2.20     # the searched words are said, but in another shot
     short: -4.60       # hardly any words, such as "Yeah."
-  # Checked by eye on 14 picture searches: 0.08 becomes 45%, 0.10 becomes 81%.
+  # Checked by eye on 60 picture searches: 0.10 becomes 31%, 0.15 becomes 83%.
+  # After changing image_search, run quality/picture_check.py to get new numbers.
   shown_match:
-    start: -6.75
-    picture: 82
-  # The same for only the part of the picture with one person, which scores a little higher.
+    start: -5.58
+    picture: 47.6
+  # For only the part of the picture with one person. Checked by eye on 8 searches for clothes.
   look_match:
     start: -7.4
     picture: 82

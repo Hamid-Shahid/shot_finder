@@ -333,6 +333,20 @@ def test_only_a_name_finds_every_shot_and_starts_with_one_of_each_video():
     assert [s["video_id"] for s in shots[:4]] == [one, two, one, two]
 
 
+def test_a_shot_of_a_person_starts_at_the_cut():
+    one = video("one.mp4")
+    (person,) = set(remember(one, [face(FRONT, t) for t in (1, 41, 100)]))
+    with connect() as conn:
+        people.rename(conn, user(), person, "Abdullah")
+        for start, end in ((0, 40.2), (40.2, 120)):
+            conn.execute(
+                "INSERT INTO frames (video_id, start_s, end_s, thumb) VALUES (%s, %s, %s, '')",
+                (one, start, end),
+            )
+    # Nothing was saved shortly before 100 s, so nobody knows when that one starts.
+    assert sorted(s["start"] for s in find(shown="Abdullah")) == [0, 40.2, 100]
+
+
 def test_find_by_face_and_looks(known):
     """The pictures "look" red or blue. Only blue ones have Abdullah."""
     (right, *_) = find(shown="abdullah wearing a blue shirt")
@@ -405,7 +419,7 @@ def test_two_names_must_both_be_there(known):
     assert nothing["results"] == []
     assert "never recognised in the same picture" in nothing["note"]
     # One of them is always there.
-    assert [(s["start"], s["end"]) for s in find(shown="Anna or Abdullah")] == [(0, 18)]
+    assert [(s["start"], s["end"]) for s in find(shown="Anna or Abdullah")] == [(0, 19)]
 
 
 def test_part_of_a_name_is_enough(known):
@@ -620,7 +634,7 @@ def test_only_main_people_are_asked_for():
     assert asked() == set()
 
 
-def test_how_long_somebody_is_on_screen(monkeypatch):
+def test_how_long_somebody_is_on_screen():
     """Not how many faces were saved: a mirror shows somebody twice in one picture."""
     film = video("film.mp4")
     with connect() as conn:
@@ -629,9 +643,19 @@ def test_how_long_somebody_is_on_screen(monkeypatch):
     person = remember(film, mirror)[0]
     with connect() as conn:
         conn.execute("UPDATE faces SET person_id = %s", (person,))
-    assert asked() == set()
-    monkeypatch.setattr(get_config().indexing, "frame_every_seconds", 10)
+    assert asked() == set()  # 20 of 1250 seconds
+    with connect() as conn:
+        conn.execute("UPDATE videos SET duration_s = 900 WHERE id = %s", (film,))
     assert asked() == {person}
+
+
+def test_many_short_shots_are_a_short_time():
+    """Four pictures in one second are not 20 seconds on screen."""
+    film = video("film.mp4")
+    with connect() as conn:
+        conn.execute("UPDATE videos SET duration_s = 100 WHERE id = %s", (film,))
+    (person,) = set(remember(film, [face(FRONT, t) for t in (0, 0.3, 0.6, 0.9)]))
+    assert person and asked() == set()
 
 
 def test_a_name_is_asked_for_only_once():
@@ -1262,7 +1286,7 @@ def test_phone_videos_are_turned_upright(tmp_path, turn):
     subprocess.run([*quiet, "-i", str(plain), *turn_it, str(turned)], check=True)
     subprocess.run([*quiet, "-i", str(turned), "-frames:v", "1", str(still)], check=True)
     right = Image.open(still).convert("RGB")
-    _, raw = next(media.keyframes(turned, 5))
+    _, raw = next(media.keyframes(turned))
     image = media.upright(raw, 1920)
     assert image.size == right.size == ((180, 320) if turn % 180 else (320, 180))
     difference = np.asarray(image, dtype=int) - np.asarray(right, dtype=int)

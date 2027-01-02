@@ -356,7 +356,9 @@ def main_people(conn, user_id: int) -> dict[int, bool]:
     rows = conn.execute(
         """
         SELECT p.id, p.name IS NULL AND bool_or(s.person_id IS NULL) AS ask
-          FROM (SELECT f.person_id, f.video_id, count(DISTINCT f.time_s) AS pictures
+          FROM (SELECT f.person_id, f.video_id,
+                       -- Many short shots have many pictures in a short time. That counts once.
+                       count(DISTINCT floor(f.time_s / %(every)s)) AS pictures
                   FROM faces f JOIN people p ON p.id = f.person_id
                  WHERE p.user_id = %(user)s GROUP BY 1, 2) seen
           JOIN people p ON p.id = seen.person_id

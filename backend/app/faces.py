@@ -13,7 +13,7 @@ from .models import registry
 from .models.base import Face
 
 # Raise this when the way faces are found or grouped changes, so that videos are done again.
-VERSION = 1
+VERSION = 2
 
 # Pictures wider than this are made smaller first. It saves time and loses no useful face.
 WIDEST = 1920
@@ -36,10 +36,13 @@ class Seen:
     portrait: Image.Image
 
 
-def find_faces(video: Path, every: float) -> Iterator[tuple[float, list[Seen]]]:
-    """The time of each picture that was looked at, and the faces in it."""
+def find_faces(
+    video: Path, every: float, cuts: list[media.Cut]
+) -> Iterator[tuple[float, list[Seen]]]:
+    """The time of each picture that was looked at, and the faces in it. These must be the same
+    pictures as for picture search, to know who is in them."""
     cfg = get_config().faces
-    for time, raw in media.keyframes(video, every):
+    for time, _, raw in media.pictures(video, every, cuts):
         image = media.upright(raw, WIDEST)
         found = [
             f
